@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 FROM ghcr.io/astral-sh/uv:0.9.26 AS uv
 
-FROM python:3.12.16-slim-trixie AS builder
+FROM python:3.12.16-slim-trixie@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS builder
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /build
 COPY deployment/api-requirements.lock ./api-requirements.lock
@@ -9,7 +9,7 @@ RUN uv venv /opt/venv \
     && uv pip install --python /opt/venv/bin/python --require-hashes --no-deps \
        --no-cache -r api-requirements.lock
 
-FROM python:3.12.16-slim-trixie AS runtime
+FROM python:3.12.16-slim-trixie@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS runtime
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONPATH=/app/src \
     PYTHONDONTWRITEBYTECODE=1 \
