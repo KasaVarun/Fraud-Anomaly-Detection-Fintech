@@ -35,6 +35,7 @@ fraud-model = "fraud_detection.modeling.cli:main"
 fraud-incremental = "fraud_detection.incremental.cli:main"
 fraud-reporting-contracts = "fraud_detection.reporting.cli:main"
 fraud-deploy = "fraud_detection.deployment.cli:main"
+fraud-local-demo = "fraud_detection.demo.cli:main"
 
 [dependency-groups]
 dev = [

@@ -115,6 +115,24 @@ Open `http://127.0.0.1:8000/docs` for generated OpenAPI documentation.
   do not block the Phase 1 skeleton. A configured dependency with only the Phase 1 unavailable
   adapter returns HTTP 503 until a later phase supplies and verifies its real adapter.
 
+### Reproducible published-fixture demo
+
+With the Compose PostgreSQL service already running on local port `55433`, one command creates or
+reuses the dedicated `fraud_detection_demo` database, applies all migrations, replaces its contents
+with deterministic published and pending investigator fixtures, and starts Swagger on port `8001`:
+
+```bash
+FRAUD_DEMO_POSTGRES_DSN='postgresql+psycopg://fraud_dev:fraud_dev_local_only@127.0.0.1:55433/fraud_detection_demo' .tools/bin/uv run fraud-local-demo
+```
+
+The launcher refuses non-local PostgreSQL servers and database names that do not end in `_demo`, so
+it cannot target the development or automated-test databases. Rerunning it safely restores the same
+three fixture transactions. Open `http://127.0.0.1:8001/docs`, inspect dashboard summary and flags,
+then request transaction `tx-1`; `tx-pending` remains unpublished and returns HTTP 404. The fixture
+scores, flag, and snapshot lineage are simulated. Raw-document, vector, and Gremlin evidence remain
+explicitly unconfigured. Stop the foreground demo server with `Ctrl-C`; the port-8000 API and its
+development data are independent.
+
 ## Obtain and validate PaySim
 
 The expected Kaggle source is `ealaxi/paysim1`, commonly distributed as
