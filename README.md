@@ -637,7 +637,10 @@ The subscription-scope template is `infra/main.bicep`, with platform resources i
 Application Insights, VNet-integrated Container Apps, private PostgreSQL 16, a private Cosmos NoSQL
 account with `/sender_id` raw and 384-dimensional cosine-vector containers, a separate private
 serverless Gremlin account with `/pk`, Key Vault, managed identity, narrow ACR/Key Vault roles, and
-eleven manually triggered private-network pipeline jobs. The NoSQL account disables local key authentication and grants the API
+eleven private-network pipeline jobs that default to manual execution. The incremental job alone
+can opt into a UTC schedule that resumes the next unreconciled chunk and verifies exact raw, vector,
+and Gremlin evidence under one lock;
+publication always remains manual. The NoSQL account disables local key authentication and grants the API
 identity the built-in Cosmos data-contributor role. PostgreSQL and Gremlin credentials remain
 technical requirements of the current clients and are referenced through Key Vault rather than
 image settings or outputs. Cost-affecting capacity, storage, retention, scaling, and deployment
@@ -682,12 +685,16 @@ the manifest last. No private upload route is currently selected, so artifact st
 Gate B blocker; public Storage access is not an allowed fallback.
 
 `Dockerfile.worker` and `deployment/worker-requirements.lock` define the non-root worker. The eleven
-manual jobs are schema migration, initial relational load, raw projection, graph projection,
+jobs are schema migration, initial relational load, raw projection, graph projection,
 behavioral embeddings, graph snapshot, feature/model preparation, incremental execution,
 reconciliation, evaluation, and controlled publication. All jobs share one PostgreSQL advisory
-lock, one-replica manual execution, bounded timeouts/retries, private endpoints, managed identity,
-and Key Vault references. Publication is separate and requires both live reconciliation eligibility
-and exact `PUBLISH:<batch-id>` confirmation.
+lock, one-replica execution, bounded timeouts/retries, private endpoints, managed identity, and Key
+Vault references. The incremental schedule is disabled by default; when enabled, it selects the next
+unreconciled whole-step chunk, stops on failure, reconciles exact raw/vector/Gremlin evidence before
+advancing, and safely resumes on
+the next run. Enabling it also requires the exact approved-source value
+`APPROVE_RESTRICTED_SOURCE:<sha256>`. Publication is separate, never scheduled, and requires both live reconciliation
+eligibility and exact `PUBLISH:<batch-id>` confirmation.
 
 The candidate parameter-review region is `eastus`, with `eastus2` and `westus2` alternatives. This
 is not a deployment decision: Gate B must verify the approved subscription supports Container Apps,

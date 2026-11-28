@@ -50,8 +50,19 @@ param deployContainerApp bool = false
 @description('Immutable worker image reference containing @sha256:, already pushed to the Gate B registry.')
 param workerImageDigest string = ''
 
-@description('Create all manually triggered private pipeline jobs.')
+@description('Create the private pipeline jobs. All are manual unless the incremental schedule is explicitly enabled.')
 param deployPipelineJobs bool = false
+
+@description('Opt in to the UTC schedule for the next incomplete PaySim batch. Publication always remains manual.')
+param enableIncrementalSchedule bool = false
+
+@description('Five-field UTC cron expression for the opt-in incremental schedule.')
+@minLength(9)
+@maxLength(100)
+param incrementalScheduleCronExpression string = '0 3 * * *'
+
+@description('Exact restricted-source approval used only by the opt-in incremental schedule.')
+param incrementalScheduleRestrictedSourceApproval string = ''
 
 @description('Private staging blob containing the deployment-specific artifact manifest.')
 param artifactManifestBlob string = 'deployment/artifact-manifest.json'
@@ -130,6 +141,9 @@ module resources 'modules/platform.bicep' = {
     deployContainerApp: deployContainerApp
     workerImageDigest: workerImageDigest
     deployPipelineJobs: deployPipelineJobs
+    enableIncrementalSchedule: enableIncrementalSchedule
+    incrementalScheduleCronExpression: incrementalScheduleCronExpression
+    incrementalScheduleRestrictedSourceApproval: incrementalScheduleRestrictedSourceApproval
     artifactManifestBlob: artifactManifestBlob
     artifactManifestSha256: artifactManifestSha256
     stagingRetentionDays: stagingRetentionDays

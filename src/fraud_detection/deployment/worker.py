@@ -207,12 +207,23 @@ def upload_stage_outputs(stage: str) -> dict[str, str]:
     return uploaded
 
 
+def _psycopg_dsn(database_url: str) -> str:
+    scheme, separator, remainder = database_url.partition("://")
+    if not separator or not remainder:
+        raise ValueError("FRAUD_POSTGRES_DSN must be a PostgreSQL URL")
+    if scheme == "postgresql+psycopg":
+        return f"postgresql://{remainder}"
+    if scheme in {"postgresql", "postgres"}:
+        return database_url
+    raise ValueError("FRAUD_POSTGRES_DSN must be a PostgreSQL URL")
+
+
 @contextmanager
 def pipeline_lock() -> Iterator[None]:
     dsn = os.environ.get("FRAUD_POSTGRES_DSN")
     if not dsn:
         raise ValueError("FRAUD_POSTGRES_DSN is required")
-    with psycopg.connect(dsn, connect_timeout=10) as connection:
+    with psycopg.connect(_psycopg_dsn(dsn), connect_timeout=10) as connection:
         acquired = connection.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_ID,)).fetchone()
         if acquired is None or acquired[0] is not True:
             raise ValueError("another private pipeline stage is already running")
@@ -333,6 +344,71 @@ def _commands(stage: str) -> list[list[str]]:
     raise ValueError("publication uses the guarded publication workflow")
 
 
+def _scheduled_incremental_commands(
+    timeout_seconds: int,
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    common = ["--source", str(SOURCE), "--manifest", str(MANIFEST)]
+    status = _run([*INCREMENTAL_COMMAND, "list", *common], timeout_seconds)
+    rows = status["result"]
+    if not isinstance(rows, list):
+        raise ValueError("incremental status is invalid")
+    next_index: int | None = None
+    for expected_index, row in enumerate(rows):
+        if not isinstance(row, dict) or row.get("index") != expected_index:
+            raise ValueError("incremental status ordering is invalid")
+        if row.get("reconciliation_complete") is not True:
+            next_index = expected_index
+            break
+    if next_index is None:
+        return (
+            [
+                status,
+                {
+                    "command": INCREMENTAL_COMMAND[0],
+                    "result": {
+                        "status": "complete",
+                        "message": "all chunks are complete",
+                    },
+                },
+            ],
+            {},
+        )
+    run = _run(
+        [
+            *INCREMENTAL_COMMAND,
+            "resume",
+            *common,
+            "--chunk-index",
+            str(next_index),
+        ],
+        timeout_seconds,
+    )
+    staged_outputs = upload_stage_outputs("incremental")
+    reconcile = _run(
+        [
+            *INCREMENTAL_COMMAND,
+            "reconcile",
+            *common,
+            "--chunk-index",
+            str(next_index),
+        ],
+        timeout_seconds,
+    )
+    reconciliation = reconcile["result"]
+    if (
+        not isinstance(reconciliation, dict)
+        or reconciliation.get("publication_eligible") is not True
+        or reconciliation.get("blocking_reason") is not None
+    ):
+        reason = (
+            reconciliation.get("blocking_reason", "invalid_reconciliation_response")
+            if isinstance(reconciliation, dict)
+            else "invalid_reconciliation_response"
+        )
+        raise ValueError(f"scheduled reconciliation blocked: {reason}")
+    return [status, run, reconcile], staged_outputs
+
+
 def _publication_commands(timeout_seconds: int) -> list[dict[str, Any]]:
     batch_id = os.environ.get("FRAUD_PUBLICATION_BATCH_ID", "")
     confirmation = os.environ.get("FRAUD_PUBLICATION_CONFIRMATION", "")
@@ -390,11 +466,16 @@ def run_stage(stage: str, timeout_seconds: int) -> dict[str, Any]:
     if stage != "schema-migration":
         _manifest_path, verified = stage_artifacts(stage)
     with pipeline_lock():
+        scheduled_outputs: dict[str, str] | None = None
         if stage == "publication":
             results = _publication_commands(timeout_seconds)
+        elif stage == "incremental" and os.environ.get("FRAUD_INCREMENTAL_SCHEDULED") == "true":
+            results, scheduled_outputs = _scheduled_incremental_commands(timeout_seconds)
         else:
             results = [_run(command, timeout_seconds) for command in _commands(stage)]
-        staged_outputs = upload_stage_outputs(stage)
+        staged_outputs = (
+            scheduled_outputs if scheduled_outputs is not None else upload_stage_outputs(stage)
+        )
     return {
         "status": "complete",
         "stage": stage,

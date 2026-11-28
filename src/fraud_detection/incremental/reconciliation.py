@@ -157,6 +157,8 @@ def reconcile_chunk(
     settings: Settings,
     *,
     verify_offline_artifacts: bool = True,
+    live_stores: LiveStores | None = None,
+    expected_evidence: ExpectedLiveEvidence | None = None,
 ) -> ReconciliationResult:
     feature_ids = set(
         str(value)
@@ -288,6 +290,25 @@ def reconcile_chunk(
             reason = "offline_reconciliation_failed"
         elif missing:
             reason = "live_stores_not_configured:" + ",".join(missing)
+        live_reconciled = offline_reconciled and not missing
+        production_graph: CosmosGremlinAdapter | None = None
+        if live_reconciled:
+            try:
+                resolved_evidence = expected_evidence or expected_live_evidence(settings, chunk)
+                if live_stores is None:
+                    raw = CosmosRawDocumentAdapter(settings)
+                    embeddings = CosmosEmbeddingAdapter(settings)
+                    production_graph = CosmosGremlinAdapter(settings)
+                    resolved_stores = LiveStores(raw, embeddings, production_graph)
+                else:
+                    resolved_stores = live_stores
+                verify_live_stores(chunk, resolved_evidence, resolved_stores, settings)
+            except (OSError, ValueError):
+                live_reconciled = False
+                reason = "live_store_reconciliation_failed"
+            finally:
+                if production_graph is not None:
+                    production_graph.close()
         return ReconciliationResult(
             batch_id=chunk.batch_id,
             expected_count=chunk.row_count,
@@ -301,7 +322,7 @@ def reconcile_chunk(
             offline_evidence_counts=evidence_counts,
             missing_live_stores=missing,
             offline_reconciled=offline_reconciled,
-            publication_eligible=offline_reconciled and not missing,
+            publication_eligible=live_reconciled,
             blocking_reason=reason,
         )
     finally:
@@ -411,6 +432,49 @@ def verify_live_stores(
     _exact_records("graph vertex", expected_vertices, actual_vertices)
 
 
+def reconcile_and_mark_projected(
+    database_url: str,
+    feature_artifact: Path,
+    chunk: TestChunk,
+    settings: Settings,
+    *,
+    verify_offline_artifacts: bool = True,
+    live_stores: LiveStores | None = None,
+    expected_evidence: ExpectedLiveEvidence | None = None,
+) -> ReconciliationResult:
+    report = reconcile_chunk(
+        database_url,
+        feature_artifact,
+        chunk,
+        settings,
+        verify_offline_artifacts=verify_offline_artifacts,
+        live_stores=live_stores,
+        expected_evidence=expected_evidence,
+    )
+    if not report.publication_eligible or report.blocking_reason is not None:
+        return report
+    engine: Engine = create_engine(database_url, hide_parameters=True)
+    try:
+        with engine.begin() as connection:
+            current = connection.scalar(
+                select(ingestion_batch.c.status).where(ingestion_batch.c.batch_id == chunk.batch_id)
+            )
+            if current == "pending":
+                connection.execute(
+                    update(ingestion_batch)
+                    .where(
+                        ingestion_batch.c.batch_id == chunk.batch_id,
+                        ingestion_batch.c.status == "pending",
+                    )
+                    .values(status="projected")
+                )
+            elif current not in {"projected", "published"}:
+                raise ValueError("batch is not eligible for reconciliation transition")
+    finally:
+        engine.dispose()
+    return report
+
+
 def attempt_publication(
     database_url: str,
     feature_artifact: Path,
@@ -472,6 +536,8 @@ def attempt_publication(
         chunk,
         settings,
         verify_offline_artifacts=verify_offline_artifacts,
+        live_stores=live_stores,
+        expected_evidence=expected_evidence,
     )
     if not report.publication_eligible:
         return PublicationResult(
@@ -506,16 +572,16 @@ def attempt_publication(
             current = connection.scalar(
                 select(ingestion_batch.c.status).where(ingestion_batch.c.batch_id == chunk.batch_id)
             )
-            if current not in {"pending", "published"}:
+            if current not in {"pending", "projected", "published"}:
                 raise ValueError("batch is not eligible for publication transition")
-            if current == "pending":
+            if current in {"pending", "projected"}:
                 if transition_hook:
                     transition_hook()
                 connection.execute(
                     update(ingestion_batch)
                     .where(
                         ingestion_batch.c.batch_id == chunk.batch_id,
-                        ingestion_batch.c.status == "pending",
+                        ingestion_batch.c.status.in_(("pending", "projected")),
                     )
                     .values(status="published")
                 )

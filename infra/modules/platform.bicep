@@ -15,6 +15,9 @@ param containerImageDigest string
 param deployContainerApp bool
 param workerImageDigest string
 param deployPipelineJobs bool
+param enableIncrementalSchedule bool
+param incrementalScheduleCronExpression string
+param incrementalScheduleRestrictedSourceApproval string
 param artifactManifestBlob string
 param artifactManifestSha256 string
 param stagingRetentionDays int
@@ -886,8 +889,8 @@ resource pipelineJobs 'Microsoft.App/jobs@2024-03-01' = [for job in pipelineJobD
   }
   properties: {
     environmentId: environment.id
-    configuration: {
-      triggerType: 'Manual'
+    configuration: union({
+      triggerType: job.stage == 'incremental' && enableIncrementalSchedule ? 'Schedule' : 'Manual'
       replicaTimeout: job.timeout
       replicaRetryLimit: job.retries
       registries: [{ server: registry.properties.loginServer, identity: identity.id }]
@@ -895,15 +898,25 @@ resource pipelineJobs 'Microsoft.App/jobs@2024-03-01' = [for job in pipelineJobD
         { name: 'postgres-dsn', keyVaultUrl: '${vault.properties.vaultUri}secrets/postgres-dsn', identity: identity.id }
         { name: 'cosmos-gremlin-key', keyVaultUrl: '${vault.properties.vaultUri}secrets/cosmos-gremlin-key', identity: identity.id }
       ]
+    }, job.stage == 'incremental' && enableIncrementalSchedule ? {
+      scheduleTriggerConfig: {
+        cronExpression: incrementalScheduleCronExpression
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+    } : {
       manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
-    }
+    })
     template: {
       containers: [
         {
           name: 'worker'
           image: workerImageDigest
           args: [job.stage, '--timeout-seconds', string(job.timeout)]
-          env: workerEnvironment
+          env: concat(workerEnvironment, job.stage == 'incremental' && enableIncrementalSchedule ? [
+            { name: 'FRAUD_INCREMENTAL_SCHEDULED', value: 'true' }
+            { name: 'FRAUD_RESTRICTED_SOURCE_APPROVAL', value: incrementalScheduleRestrictedSourceApproval }
+          ] : [])
           resources: { cpu: json(job.cpu), memory: job.memory }
         }
       ]

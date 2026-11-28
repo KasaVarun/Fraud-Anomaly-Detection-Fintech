@@ -299,6 +299,28 @@ def _validate_immutable_deployment_images(parameters_path: Path) -> None:
             raise RuntimeError(f"{image_parameter} must be an immutable sha256 image reference")
 
 
+def _validate_incremental_schedule(parameters_path: Path) -> None:
+    document = json.loads(parameters_path.read_text(encoding="utf-8"))
+    parameters = document.get("parameters", {})
+    if not isinstance(parameters, dict):
+        raise RuntimeError("deployment parameters are invalid")
+    if parameters.get("enableIncrementalSchedule", {}).get("value") is not True:
+        return
+    if parameters.get("deployPipelineJobs", {}).get("value") is not True:
+        raise RuntimeError("incremental schedule requires deployPipelineJobs=true")
+    cron = parameters.get("incrementalScheduleCronExpression", {}).get("value", "")
+    if not isinstance(cron, str) or re.fullmatch(r"\S+(?: \S+){4}", cron) is None:
+        raise RuntimeError("incremental schedule requires a five-field UTC cron expression")
+    approval = parameters.get("incrementalScheduleRestrictedSourceApproval", {}).get("value", "")
+    if (
+        not isinstance(approval, str)
+        or re.fullmatch(r"APPROVE_RESTRICTED_SOURCE:[0-9a-f]{64}", approval) is None
+    ):
+        raise RuntimeError(
+            "incremental schedule requires exact APPROVE_RESTRICTED_SOURCE:<sha256> approval"
+        )
+
+
 def _require_tool(name: str) -> str:
     path = shutil.which(name)
     if path is None and name == "docker":
@@ -530,6 +552,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.confirm != "DEPLOY":
             raise RuntimeError("deployment requires --confirm DEPLOY")
         _validate_immutable_deployment_images(args.parameters)
+        _validate_incremental_schedule(args.parameters)
         postgres_password = os.environ.get(args.postgres_password_env)
         if not postgres_password:
             raise RuntimeError(

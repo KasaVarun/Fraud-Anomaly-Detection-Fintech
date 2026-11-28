@@ -19,6 +19,7 @@ from .scoring import run_offline_chunk
 transaction = Base.metadata.tables["transaction"]
 transaction_score = Base.metadata.tables["transaction_score"]
 model_evaluation = Base.metadata.tables["model_evaluation"]
+ingestion_batch = Base.metadata.tables["ingestion_batch"]
 
 
 def project_chunk_live(
@@ -89,6 +90,12 @@ def list_chunk_status(database_url: str, plan: ChunkPlan) -> list[dict[str, obje
         with engine.connect() as connection:
             values: list[dict[str, object]] = []
             for chunk in plan.chunks:
+                batch_status_value = connection.scalar(
+                    select(ingestion_batch.c.status).where(
+                        ingestion_batch.c.batch_id == chunk.batch_id
+                    )
+                )
+                batch_status = str(batch_status_value) if batch_status_value is not None else None
                 transaction_count = int(
                     connection.scalar(
                         select(func.count())
@@ -121,6 +128,8 @@ def list_chunk_status(database_url: str, plan: ChunkPlan) -> list[dict[str, obje
                         "score_count": score_count,
                         "evaluation_count": evaluation_count,
                         "complete": score_count == chunk.row_count and evaluation_count == 1,
+                        "batch_status": batch_status,
+                        "reconciliation_complete": batch_status in {"projected", "published"},
                     }
                 )
         return values

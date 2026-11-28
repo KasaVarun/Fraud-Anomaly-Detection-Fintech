@@ -26,9 +26,11 @@ from fraud_detection.incremental.reconciliation import (
     LiveStores,
     attempt_publication,
     evaluate_pooled_locked_test,
+    reconcile_and_mark_projected,
     reconcile_chunk,
 )
 from fraud_detection.incremental.scoring import run_offline_chunk
+from fraud_detection.incremental.workflow import list_chunk_status
 from fraud_detection.ingestion.hashing import sha256_file
 from fraud_detection.ingestion.manifest import read_manifest
 from fraud_detection.modeling.contracts import ALL_FEATURES
@@ -286,6 +288,9 @@ def test_interrupted_run_recovers_idempotently_and_publication_stays_blocked(
         "cosmos_nosql_embeddings",
         "cosmos_gremlin",
     }
+    pending_status = list_chunk_status(url, plan)[0]
+    assert pending_status["complete"] is True
+    assert pending_status["reconciliation_complete"] is False
     publication = attempt_publication(
         url,
         feature_artifact,
@@ -405,17 +410,17 @@ def test_interrupted_run_recovers_idempotently_and_publication_stays_blocked(
     corrupted["amount"] = "999.00"
     corrupted["content_digest"] = content_digest(corrupted)
     raw_store.documents[0] = corrupted
-    with pytest.raises(ValueError, match="raw document"):
-        attempt_publication(
-            url,
-            feature_artifact,
-            plan,
-            chunk,
-            configured,
-            verify_offline_artifacts=False,
-            live_stores=stores,
-            expected_evidence=expected,
-        )
+    blocked_raw = reconcile_and_mark_projected(
+        url,
+        feature_artifact,
+        chunk,
+        configured,
+        verify_offline_artifacts=False,
+        live_stores=stores,
+        expected_evidence=expected,
+    )
+    assert blocked_raw.publication_eligible is False
+    assert blocked_raw.blocking_reason == "live_store_reconciliation_failed"
     with clean_incremental_database.connect() as connection:
         assert (
             connection.scalar(
@@ -426,6 +431,57 @@ def test_interrupted_run_recovers_idempotently_and_publication_stays_blocked(
             == "pending"
         )
     raw_store.documents[0] = raw_documents[0].cosmos_payload()
+
+    embedding_store.documents.append(dict(embedding_store.documents[0]))
+    blocked_vector = reconcile_and_mark_projected(
+        url,
+        feature_artifact,
+        chunk,
+        configured,
+        verify_offline_artifacts=False,
+        live_stores=stores,
+        expected_evidence=expected,
+    )
+    assert blocked_vector.publication_eligible is False
+    assert blocked_vector.blocking_reason == "live_store_reconciliation_failed"
+    embedding_store.documents.pop()
+
+    missing_vertex = graph_store.vertices.pop()
+    blocked_graph = reconcile_and_mark_projected(
+        url,
+        feature_artifact,
+        chunk,
+        configured,
+        verify_offline_artifacts=False,
+        live_stores=stores,
+        expected_evidence=expected,
+    )
+    assert blocked_graph.publication_eligible is False
+    assert blocked_graph.blocking_reason == "live_store_reconciliation_failed"
+    graph_store.vertices.append(missing_vertex)
+
+    reconciled = reconcile_and_mark_projected(
+        url,
+        feature_artifact,
+        chunk,
+        configured,
+        verify_offline_artifacts=False,
+        live_stores=stores,
+        expected_evidence=expected,
+    )
+    assert reconciled.publication_eligible is True
+    assert reconciled.blocking_reason is None
+    with clean_incremental_database.connect() as connection:
+        assert (
+            connection.scalar(
+                select(Base.metadata.tables["ingestion_batch"].c.status).where(
+                    Base.metadata.tables["ingestion_batch"].c.batch_id == chunk.batch_id
+                )
+            )
+            == "projected"
+        )
+    projected_status = list_chunk_status(url, plan)[0]
+    assert projected_status["reconciliation_complete"] is True
 
     def transition_failure() -> None:
         raise RuntimeError("controlled publication transition failure")
@@ -449,7 +505,7 @@ def test_interrupted_run_recovers_idempotently_and_publication_stays_blocked(
                     Base.metadata.tables["ingestion_batch"].c.batch_id == chunk.batch_id
                 )
             )
-            == "pending"
+            == "projected"
         )
     published = attempt_publication(
         url,

@@ -1,7 +1,16 @@
 {
-  "schema_version": "phase11-private-pipeline-jobs-v1",
+  "schema_version": "phase11-private-pipeline-jobs-v2",
   "concurrency_policy": "All stages acquire one PostgreSQL advisory lock; each Container Apps job allows one replica and one completion.",
   "staging": "Private Standard_LRS Azure Blob Storage is operational artifact staging only and is not an analytical data store.",
+  "scheduled_incremental": {
+    "enabled_by_default": false,
+    "job": "incremental",
+    "default_cron_utc": "0 3 * * *",
+    "required_approval": "APPROVE_RESTRICTED_SOURCE:<sha256>",
+    "steps": ["list-next-unreconciled", "resume-exact-chunk", "upload-immutable-outputs", "reconcile-exact-evidence"],
+    "failure_policy": "Stop immediately after the first failed command; the next execution safely resumes the same incomplete chunk.",
+    "publication": "Never scheduled; the separate publication job requires PUBLISH:<exact-batch-id>."
+  },
   "stages": [
     { "name": "schema-migration", "job_suffix": "migrate", "worker_stage": "schema-migration", "timeout_seconds": 900, "retry_limit": 1, "cpu": 0.5, "memory": "1Gi", "publication": false },
     { "name": "initial-relational-load", "job_suffix": "initial-load", "worker_stage": "initial-relational-load", "timeout_seconds": 3600, "retry_limit": 1, "cpu": 1.0, "memory": "2Gi", "publication": false },

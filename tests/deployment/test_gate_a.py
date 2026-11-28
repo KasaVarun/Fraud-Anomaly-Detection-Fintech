@@ -4,7 +4,7 @@ import json
 import subprocess
 import tarfile
 import urllib.error
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
@@ -208,6 +208,7 @@ def test_acceptance_plan_covers_every_gate_b_requirement() -> None:
         "views",
         "artifact_staging",
         "pipeline_jobs",
+        "scheduled_incremental",
         "raw",
         "embedding",
         "gremlin",
@@ -304,7 +305,7 @@ def test_container_contract_is_nonroot_bounded_and_excludes_sensitive_context() 
         assert excluded in dockerignore
 
 
-def test_worker_image_and_all_manual_pipeline_stages_are_defined() -> None:
+def test_worker_image_and_pipeline_stages_with_opt_in_schedule_are_defined() -> None:
     jobs = json.loads((ROOT / "deployment/pipeline-jobs.json").read_text(encoding="utf-8"))
     assert {stage["worker_stage"] for stage in jobs["stages"]} == set(worker.PIPELINE_STAGES)
     assert all(stage["timeout_seconds"] <= 14_400 for stage in jobs["stages"])
@@ -312,6 +313,16 @@ def test_worker_image_and_all_manual_pipeline_stages_are_defined() -> None:
     publication = next(stage for stage in jobs["stages"] if stage["publication"])
     assert publication["name"] == "publication"
     assert publication["confirmation"] == "PUBLISH:<exact-batch-id>"
+    schedule = jobs["scheduled_incremental"]
+    assert schedule["enabled_by_default"] is False
+    assert schedule["job"] == "incremental"
+    assert schedule["steps"] == [
+        "list-next-unreconciled",
+        "resume-exact-chunk",
+        "upload-immutable-outputs",
+        "reconcile-exact-evidence",
+    ]
+    assert schedule["publication"].startswith("Never scheduled")
 
     dockerfile = (ROOT / "Dockerfile.worker").read_text(encoding="utf-8")
     assert "USER 10002:10002" in dockerfile
@@ -322,8 +333,12 @@ def test_worker_image_and_all_manual_pipeline_stages_are_defined() -> None:
 
     bicep = (ROOT / "infra/modules/platform.bicep").read_text(encoding="utf-8")
     assert "resource pipelineJobs 'Microsoft.App/jobs" in bicep
-    assert "triggerType: 'Manual'" in bicep
+    assert "enableIncrementalSchedule ? 'Schedule' : 'Manual'" in bicep
     assert "manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }" in bicep
+    assert "scheduleTriggerConfig" in bicep
+    assert "cronExpression: incrementalScheduleCronExpression" in bicep
+    assert "FRAUD_INCREMENTAL_SCHEDULED" in bicep
+    assert "FRAUD_RESTRICTED_SOURCE_APPROVAL" in bicep
     assert "FRAUD_STAGING_ACCOUNT_URL" in bicep
     assert "publicNetworkAccess: 'Disabled'" in bicep
     assert "containerImageDigest" in (ROOT / "infra/main.bicep").read_text(encoding="utf-8")
@@ -507,6 +522,40 @@ def test_enabled_deployments_require_immutable_image_digests(tmp_path: Path) -> 
     parameters["parameters"]["workerImageDigest"]["value"] = f"registry/worker@sha256:{'b' * 64}"
     path.write_text(json.dumps(parameters), encoding="utf-8")
     deployment_cli._validate_immutable_deployment_images(path)
+
+
+def test_incremental_schedule_requires_jobs_cron_and_exact_source_approval(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "parameters.json"
+    parameters: dict[str, Any] = {
+        "parameters": {
+            "deployPipelineJobs": {"value": False},
+            "enableIncrementalSchedule": {"value": True},
+            "incrementalScheduleCronExpression": {"value": "0 3 * * *"},
+            "incrementalScheduleRestrictedSourceApproval": {"value": ""},
+        }
+    }
+    path.write_text(json.dumps(parameters), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="deployPipelineJobs=true"):
+        deployment_cli._validate_incremental_schedule(path)
+
+    parameters["parameters"]["deployPipelineJobs"] = {"value": True}
+    parameters["parameters"]["incrementalScheduleCronExpression"] = {"value": "invalid"}
+    path.write_text(json.dumps(parameters), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="five-field UTC cron"):
+        deployment_cli._validate_incremental_schedule(path)
+
+    parameters["parameters"]["incrementalScheduleCronExpression"] = {"value": "0 3 * * *"}
+    path.write_text(json.dumps(parameters), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="APPROVE_RESTRICTED_SOURCE"):
+        deployment_cli._validate_incremental_schedule(path)
+
+    parameters["parameters"]["incrementalScheduleRestrictedSourceApproval"] = {
+        "value": f"APPROVE_RESTRICTED_SOURCE:{'a' * 64}"
+    }
+    path.write_text(json.dumps(parameters), encoding="utf-8")
+    deployment_cli._validate_incremental_schedule(path)
 
 
 def test_stage_aware_azure_commands_capture_exact_arguments(
@@ -892,6 +941,22 @@ def test_worker_configuration_lock_and_command_guards(monkeypatch: pytest.Monkey
     for stage in set(worker.PIPELINE_STAGES) - {"publication"}:
         for command in worker._commands(stage):
             assert all("/work" in value for value in command if value.startswith("/"))
+
+
+def test_worker_psycopg_dsn_preserves_encoded_credentials_database_and_tls_options() -> None:
+    sqlalchemy_url = (
+        "postgresql+psycopg://fraud%40user:p%40ss%3Aword@db.internal:5432/"
+        "fraud_detection?sslmode=require&application_name=scheduled-worker"
+    )
+    assert worker._psycopg_dsn(sqlalchemy_url) == (
+        "postgresql://fraud%40user:p%40ss%3Aword@db.internal:5432/"
+        "fraud_detection?sslmode=require&application_name=scheduled-worker"
+    )
+    assert worker._psycopg_dsn("postgresql://local/test?sslmode=disable") == (
+        "postgresql://local/test?sslmode=disable"
+    )
+    with pytest.raises(ValueError, match="must be a PostgreSQL URL"):
+        worker._psycopg_dsn("sqlite:///unsafe")
 
 
 def test_worker_advisory_lock_contention(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1308,3 +1373,156 @@ def test_worker_success_paths_and_sanitized_main(
     assert worker.main(["raw-projection"]) == 2
     output = capsys.readouterr().out
     assert "sanitized failure" in output
+
+
+def test_scheduled_incremental_runs_next_chunk_then_reconciles_and_never_publishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def scheduled_run(command: list[str], _timeout: int) -> dict[str, object]:
+        calls.append(command)
+        if "list" in command:
+            return {
+                "result": [
+                    {"index": 0, "complete": True, "reconciliation_complete": True},
+                    {"index": 1, "complete": True, "reconciliation_complete": False},
+                    {"index": 2, "complete": False, "reconciliation_complete": False},
+                ]
+            }
+        if "resume" in command:
+            return {"result": {"chunk_index": 1, "status": "complete"}}
+        if "reconcile" in command:
+            return {"result": {"publication_eligible": True, "blocking_reason": None}}
+        raise AssertionError("unexpected scheduled command")
+
+    monkeypatch.setattr(worker, "_run", scheduled_run)
+    monkeypatch.setattr(worker, "upload_stage_outputs", lambda _stage: {"blob": "digest"})
+    results, outputs = worker._scheduled_incremental_commands(60)
+
+    assert len(results) == 3
+    assert outputs == {"blob": "digest"}
+    operations = [command[3] for command in calls]
+    assert operations == ["list", "resume", "reconcile"]
+    assert calls[-2][-2:] == ["--chunk-index", "1"]
+    assert calls[-1][-2:] == ["--chunk-index", "1"]
+    assert all("publish" not in command for command in calls)
+
+
+def test_scheduled_incremental_stops_on_failure_and_complete_plan_is_noop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def failing_run(command: list[str], _timeout: int) -> dict[str, object]:
+        operation = command[3]
+        calls.append(operation)
+        if operation == "list":
+            return {"result": [{"index": 0, "complete": True, "reconciliation_complete": False}]}
+        raise ValueError("chunk failed")
+
+    monkeypatch.setattr(worker, "_run", failing_run)
+    with pytest.raises(ValueError, match="chunk failed"):
+        worker._scheduled_incremental_commands(60)
+    assert calls == ["list", "resume"]
+
+    monkeypatch.setattr(
+        worker,
+        "_run",
+        lambda _command, _timeout: {
+            "result": [{"index": 0, "complete": True, "reconciliation_complete": True}]
+        },
+    )
+    results, outputs = worker._scheduled_incremental_commands(60)
+    assert results[-1]["result"] == {
+        "status": "complete",
+        "message": "all chunks are complete",
+    }
+    assert outputs == {}
+
+
+def test_scheduled_incremental_blocking_response_fails_and_next_run_retries_same_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reconciliation_complete = [False, False]
+    resumed: list[str] = []
+    scheduled_run = 0
+
+    def run(command: list[str], _timeout: int) -> dict[str, object]:
+        nonlocal scheduled_run
+        operation = command[3]
+        if operation == "list":
+            return {
+                "result": [
+                    {
+                        "index": 0,
+                        "complete": True,
+                        "reconciliation_complete": reconciliation_complete[0],
+                    },
+                    {
+                        "index": 1,
+                        "complete": True,
+                        "reconciliation_complete": reconciliation_complete[1],
+                    },
+                ]
+            }
+        if operation == "resume":
+            resumed.append(command[-1])
+            return {"result": {"status": "complete"}}
+        if operation == "reconcile":
+            scheduled_run += 1
+            if scheduled_run == 1:
+                return {
+                    "result": {
+                        "publication_eligible": False,
+                        "blocking_reason": "live_store_reconciliation_failed",
+                    }
+                }
+            return {"result": {"publication_eligible": True, "blocking_reason": None}}
+        raise AssertionError("unexpected scheduled command")
+
+    monkeypatch.setattr(worker, "_run", run)
+    monkeypatch.setattr(worker, "upload_stage_outputs", lambda _stage: {})
+    with pytest.raises(ValueError, match="live_store_reconciliation_failed"):
+        worker._scheduled_incremental_commands(60)
+    worker._scheduled_incremental_commands(60)
+    reconciliation_complete[0] = True
+    worker._scheduled_incremental_commands(60)
+
+    assert resumed == ["0", "0", "1"]
+
+
+def test_run_stage_uses_scheduled_incremental_path_inside_existing_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    monkeypatch.setenv("FRAUD_INCREMENTAL_SCHEDULED", "true")
+    monkeypatch.setattr(worker, "stage_artifacts", lambda _stage: (tmp_path, {"a": "b"}))
+
+    @contextmanager
+    def locked() -> Any:
+        events.append("lock")
+        yield
+
+    monkeypatch.setattr(worker, "pipeline_lock", locked)
+
+    def scheduled(_timeout: int) -> list[dict[str, object]]:
+        events.append("scheduled")
+        return [{"result": {"status": "complete"}}]
+
+    monkeypatch.setattr(
+        worker,
+        "_scheduled_incremental_commands",
+        lambda timeout: (scheduled(timeout), {}),
+    )
+    monkeypatch.setattr(
+        worker,
+        "_commands",
+        lambda _stage: (_ for _ in ()).throw(AssertionError("manual path used")),
+    )
+    monkeypatch.setattr(worker, "upload_stage_outputs", lambda _stage: {})
+
+    result = worker.run_stage("incremental", 60)
+    assert result["status"] == "complete"
+    assert events == ["lock", "scheduled"]

@@ -11,7 +11,7 @@ from fraud_detection.incremental.evidence import prepare_offline_evidence
 from fraud_detection.incremental.reconciliation import (
     attempt_publication,
     evaluate_pooled_locked_test,
-    reconcile_chunk,
+    reconcile_and_mark_projected,
 )
 from fraud_detection.incremental.workflow import (
     default_plan,
@@ -94,7 +94,7 @@ def _run(arguments: argparse.Namespace) -> Any:
             chunk,
         )
     if arguments.command == "reconcile":
-        return reconcile_chunk(
+        return reconcile_and_mark_projected(
             _database_url(),
             settings.incremental_data_root / "locked_test_features_v2.parquet",
             plan.chunks[arguments.chunk_index],

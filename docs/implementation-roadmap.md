@@ -89,7 +89,8 @@ approved architecture before the next begins.
     monitoring, a non-root hash-pinned production image, Entra JWT enforcement for `/v1`, guarded
     operations commands, a Swagger 2.0 Copilot connector template, an explicit Power BI VNet gateway
     or Desktop-only fallback decision, a private managed-identity artifact-staging account, a
-    non-root analytical worker, eleven independently triggered and serialized pipeline jobs, cost
+    non-root analytical worker, eleven serialized pipeline jobs with a disabled-by-default
+    incremental schedule and permanently manual publication, cost
     categories, and a machine-readable Gate B acceptance plan. Azure CLI is installed locally but
     remains unauthenticated. Deployment images are built and inspected as Linux AMD64, Bicep accepts
     only immutable digest parameters for enabled workloads, and stage-aware job commands bind waits

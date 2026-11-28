@@ -49,7 +49,7 @@ def test_incremental_cli_routes_every_operation(
     monkeypatch.setattr(cli, "prepare_offline_evidence", lambda *args: {"prepared": True})
     monkeypatch.setattr(cli, "run_chunk", lambda *args: {"ran": True})
     monkeypatch.setattr(cli, "next_eligible_chunk", lambda *args: plan.chunks[0])
-    monkeypatch.setattr(cli, "reconcile_chunk", lambda *args: {"reconciled": True})
+    monkeypatch.setattr(cli, "reconcile_and_mark_projected", lambda *args: {"reconciled": True})
     monkeypatch.setattr(cli, "evaluate_pooled_locked_test", lambda *args: {"evaluated": True})
     monkeypatch.setattr(cli, "attempt_publication", lambda *args: {"published": False})
     common = {"source": tmp_path / "source", "manifest": tmp_path / "manifest"}
