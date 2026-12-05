@@ -1375,6 +1375,30 @@ def test_worker_success_paths_and_sanitized_main(
     assert "sanitized failure" in output
 
 
+def test_incremental_worker_uses_staged_evidence_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(worker, "WORK_ROOT", tmp_path)
+    monkeypatch.setenv("FRAUD_INCREMENTAL_DATA_ROOT", str(tmp_path / "data/processed/phase8"))
+    monkeypatch.setenv(
+        "FRAUD_EMBEDDING_LOCAL_ARTIFACT",
+        str(tmp_path / "data/processed/behavior_embeddings.parquet"),
+    )
+    command = [*worker.INCREMENTAL_COMMAND, "reconcile"]
+
+    def run(staged_command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert staged_command == command
+        assert kwargs["cwd"] == tmp_path
+        assert kwargs["env"]["FRAUD_INCREMENTAL_DATA_ROOT"] == "data/processed/phase8"
+        assert kwargs["env"]["FRAUD_EMBEDDING_LOCAL_ARTIFACT"] == (
+            "data/processed/behavior_embeddings.parquet"
+        )
+        return subprocess.CompletedProcess(staged_command, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert worker._run(command, 60)["result"] == {}
+
+
 def test_scheduled_incremental_runs_next_chunk_then_reconciles_and_never_publishes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

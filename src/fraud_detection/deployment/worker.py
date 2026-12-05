@@ -234,13 +234,28 @@ def pipeline_lock() -> Iterator[None]:
 
 
 def _run(command: list[str], timeout_seconds: int) -> dict[str, Any]:
+    execution_root = Path("/app")
+    environment = None
+    if command[: len(INCREMENTAL_COMMAND)] == INCREMENTAL_COMMAND:
+        # The staged evidence manifest records these paths relative to the worker root.
+        execution_root = WORK_ROOT
+        environment = os.environ.copy()
+        for name in ("FRAUD_INCREMENTAL_DATA_ROOT", "FRAUD_EMBEDDING_LOCAL_ARTIFACT"):
+            configured_path = environment.get(name)
+            if configured_path is None:
+                continue
+            path = Path(configured_path)
+            if path.is_relative_to(WORK_ROOT):
+                environment[name] = path.relative_to(WORK_ROOT).as_posix()
+
     result = subprocess.run(
         command,
         check=False,
         capture_output=True,
         text=True,
         timeout=timeout_seconds,
-        cwd="/app",
+        cwd=execution_root,
+        env=environment,
     )
     if result.returncode != 0:
         raise ValueError(f"pipeline command failed with exit code {result.returncode}")
