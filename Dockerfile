@@ -17,6 +17,11 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     FRAUD_HOST=0.0.0.0 \
     FRAUD_PORT=8000
 
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends --only-upgrade libssl3t64 openssl \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge '3.5.10-1~deb13u1' \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system --gid 10001 fraud \
     && useradd --system --uid 10001 --gid fraud --home-dir /nonexistent --shell /usr/sbin/nologin fraud
 
