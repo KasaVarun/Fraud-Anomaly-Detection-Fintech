@@ -237,7 +237,13 @@ def test_related_graph_failure_is_partial_not_clean_negative() -> None:
         response = client.get("/v1/investigations/accounts/C1/related")
     assert response.status_code == 200
     assert response.json()["partial_evidence"] is True
-    assert response.json()["data"]["relationships"]["status"] == "unavailable"
+    payload = response.json()
+    assert payload["data"]["relationships"]["status"] == "unavailable"
+    assert payload["data"]["relationships"]["data"] is None
+    assert payload["data"]["account_graph_profile"]["status"] == "available"
+    assert payload["data"]["account_graph_profile"]["data"]["community_id"] == 1
+    assert payload["data"]["account_graph_profile"]["data"]["degree_centrality"] == 0.5
+    assert "secret graph endpoint" not in response.text
 
     with _client(FakeRelational(None), graph=FakeGraph()) as client:
         unpublished = client.get("/v1/investigations/accounts/C1/related")

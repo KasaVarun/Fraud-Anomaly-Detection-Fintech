@@ -35,6 +35,8 @@ from fraud_detection.persistence.graph.projection import build_graph_evidence
 from fraud_detection.reconciliation.service import ReadinessService
 
 from .contracts import (
+    AccountGraphProfile,
+    AccountGraphProfileEvidence,
     DashboardSummaryData,
     EvidenceEnvelope,
     EvidenceSection,
@@ -561,6 +563,34 @@ class InvestigatorService:
             warnings=warnings,
         )
 
+    def _account_graph_profile(
+        self, account_id: str, snapshot: Mapping[str, Any] | None
+    ) -> AccountGraphProfileEvidence:
+        if snapshot is None:
+            return AccountGraphProfileEvidence(
+                status="not_found", warning="No published graph snapshot is available."
+            )
+        cutoff = int(snapshot["cutoff_step"])
+        try:
+            row = self._relational_call(
+                lambda: self._relational.account_graph_profile(account_id, cutoff)
+            )
+            profile = AccountGraphProfile.model_validate(row) if row is not None else None
+            if profile is not None and (
+                profile.account_id != account_id or profile.cutoff_step > cutoff
+            ):
+                raise ValueError("invalid graph profile lineage")
+        except (RelationalEvidenceUnavailable, ValueError):
+            return AccountGraphProfileEvidence(
+                status="unavailable", warning="Account graph profile is unavailable."
+            )
+        if profile is None:
+            return AccountGraphProfileEvidence(
+                status="not_found",
+                warning="No published community or centrality profile exists within this cutoff.",
+            )
+        return AccountGraphProfileEvidence(status="available", data=profile)
+
     def related_accounts(
         self,
         account_id: str,
@@ -650,19 +680,20 @@ class InvestigatorService:
         next_cursor = None
         if len(values) > limit:
             next_cursor = encode_cursor({"offset": offset + limit}, filters)
+        profile = self._account_graph_profile(account_id, snapshot)
         warnings = [warning]
-        if section.warning:
-            warnings.append(section.warning)
+        warnings.extend(value for value in (section.warning, profile.warning) if value)
         return EvidenceEnvelope(
             data=RelatedAccountsData(
                 account_id=account_id,
                 relationship_type=relationship_type,
                 snapshot=dict(snapshot) if snapshot else None,
                 relationships=section,
+                account_graph_profile=profile,
             ),
             provenance=Provenance(snapshot_id=snapshot.get("snapshot_id") if snapshot else None),
             freshness=self._freshness(),
-            partial_evidence=section.status != "available",
+            partial_evidence=section.status != "available" or profile.status != "available",
             evidence_status="available",
             warnings=warnings,
             next_cursor=next_cursor,

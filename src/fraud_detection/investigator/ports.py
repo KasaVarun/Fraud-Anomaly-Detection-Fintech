@@ -17,6 +17,10 @@ class InvestigatorRelationalPort(Protocol):
 
     def snapshot_lineage(self, snapshot_id: str | None) -> Mapping[str, Any] | None: ...
 
+    def account_graph_profile(
+        self, account_id: str, maximum_cutoff_step: int
+    ) -> Mapping[str, Any] | None: ...
+
     def dashboard_summary(self, filters: Mapping[str, Any], model_id: str) -> Mapping[str, Any]: ...
 
     def flag_page(

@@ -120,6 +120,27 @@ class TransactionInvestigation(BaseModel):
     )
 
 
+class AccountGraphProfile(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    account_id: str
+    snapshot_id: str
+    batch_id: str
+    cutoff_step: int = Field(ge=0)
+    algorithm_version: str
+    community_id: int | None = Field(ge=1)
+    degree_centrality: float = Field(ge=0, le=1)
+    weighted_degree: float = Field(ge=0)
+
+
+class AccountGraphProfileEvidence(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    status: EvidenceStatus
+    data: AccountGraphProfile | None = None
+    warning: str | None = None
+
+
 class RelatedAccountsData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -128,6 +149,7 @@ class RelatedAccountsData(BaseModel):
     relationship_type: str
     snapshot: dict[str, Any] | None
     relationships: EvidenceSection
+    account_graph_profile: AccountGraphProfileEvidence
     disclaimer: str = (
         "Shared infrastructure and communities are evidence, not proof of coordination."
     )

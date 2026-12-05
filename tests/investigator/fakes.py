@@ -61,6 +61,23 @@ class FakeRelational:
             return None
         return self.snapshot
 
+    def account_graph_profile(
+        self, account_id: str, maximum_cutoff_step: int
+    ) -> Mapping[str, Any] | None:
+        self._call()
+        if account_id != "C1" or maximum_cutoff_step < 8:
+            return None
+        return {
+            "account_id": account_id,
+            "snapshot_id": "profile-snapshot",
+            "batch_id": "published-batch",
+            "cutoff_step": 8,
+            "algorithm_version": "louvain-v1",
+            "community_id": 1,
+            "degree_centrality": 0.5,
+            "weighted_degree": 1.25,
+        }
+
     def dashboard_summary(self, filters: Mapping[str, Any], model_id: str) -> Mapping[str, Any]:
         del filters, model_id
         self._call()

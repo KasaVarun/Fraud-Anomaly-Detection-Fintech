@@ -19,6 +19,7 @@ model_version = Base.metadata.tables["model_version"]
 transaction_score = Base.metadata.tables["transaction_score"]
 fraud_flag = Base.metadata.tables["fraud_flag"]
 graph_snapshot = Base.metadata.tables["graph_snapshot"]
+account_risk_profile = Base.metadata.tables["account_risk_profile"]
 
 
 class UnavailableInvestigatorRepository:
@@ -44,6 +45,10 @@ class UnavailableInvestigatorRepository:
 
     def snapshot_lineage(self, snapshot_id: str | None) -> None:
         del snapshot_id
+        self._raise()
+
+    def account_graph_profile(self, account_id: str, maximum_cutoff_step: int) -> None:
+        del account_id, maximum_cutoff_step
         self._raise()
 
     def dashboard_summary(self, filters: Mapping[str, Any], model_id: str) -> Mapping[str, Any]:
@@ -208,6 +213,35 @@ class PostgresInvestigatorRepository:
         )
         if snapshot_id is not None:
             statement = statement.where(graph_snapshot.c.snapshot_id == snapshot_id)
+        values = self._mappings(statement)
+        return values[0] if values else None
+
+    def account_graph_profile(
+        self, account_id: str, maximum_cutoff_step: int
+    ) -> Mapping[str, Any] | None:
+        statement = (
+            select(
+                account_risk_profile.c.account_id,
+                account_risk_profile.c.community_id,
+                account_risk_profile.c.degree_centrality,
+                account_risk_profile.c.weighted_degree,
+                graph_snapshot.c.snapshot_id,
+                graph_snapshot.c.batch_id,
+                graph_snapshot.c.cutoff_step,
+                graph_snapshot.c.algorithm_version,
+            )
+            .join(
+                graph_snapshot, graph_snapshot.c.snapshot_id == account_risk_profile.c.snapshot_id
+            )
+            .join(ingestion_batch, ingestion_batch.c.batch_id == graph_snapshot.c.batch_id)
+            .where(
+                account_risk_profile.c.account_id == account_id,
+                ingestion_batch.c.status == "published",
+                graph_snapshot.c.cutoff_step <= maximum_cutoff_step,
+            )
+            .order_by(graph_snapshot.c.cutoff_step.desc(), graph_snapshot.c.snapshot_id.desc())
+            .limit(1)
+        )
         values = self._mappings(statement)
         return values[0] if values else None
 

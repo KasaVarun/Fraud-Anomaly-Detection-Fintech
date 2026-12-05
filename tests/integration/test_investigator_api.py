@@ -262,6 +262,84 @@ def test_repository_and_api_enforce_published_only_with_bounded_queries(
     assert before == {"scores": 2, "flags": 1, "published": 1}
 
 
+def test_graph_profile_uses_latest_eligible_published_snapshot(
+    published_investigator_database: Engine,
+) -> None:
+    tables = Base.metadata.tables
+    now = datetime(2026, 10, 31, tzinfo=UTC)
+    with published_investigator_database.begin() as connection:
+        connection.execute(
+            insert(tables["graph_snapshot"]),
+            [
+                {
+                    "snapshot_id": snapshot_id,
+                    "batch_id": batch_id,
+                    "cutoff_step": cutoff,
+                    "algorithm_version": "graph-v1",
+                    "computed_at": now,
+                }
+                for snapshot_id, batch_id, cutoff in [
+                    ("older-profile", "published-batch", 8),
+                    ("future-profile", "published-batch", 10),
+                    ("pending-profile", "pending-batch", 9),
+                ]
+            ],
+        )
+        for snapshot_id, community_id in [
+            ("older-profile", 1),
+            ("future-profile", 2),
+            ("pending-profile", 3),
+        ]:
+            connection.execute(
+                insert(tables["community"]).values(
+                    snapshot_id=snapshot_id,
+                    community_id=community_id,
+                )
+            )
+            connection.execute(
+                insert(tables["account_risk_profile"]).values(
+                    account_id="C1",
+                    snapshot_id=snapshot_id,
+                    community_id=community_id,
+                    degree_centrality=0.5,
+                    weighted_degree=Decimal("2.75"),
+                )
+            )
+
+    url = published_investigator_database.url.render_as_string(hide_password=False)
+    settings = Settings(_env_file=None, postgres_dsn=url)
+    container = build_container(settings)
+    with TestClient(create_app(settings, container=container)) as client:
+        historical = client.get(
+            "/v1/investigations/accounts/C1/related", params={"snapshot_id": "snapshot-1"}
+        )
+        latest = client.get("/v1/investigations/accounts/C1/related")
+        absent = client.get("/v1/investigations/accounts/C2/related")
+        hidden = client.get(
+            "/v1/investigations/accounts/C1/related", params={"snapshot_id": "pending-profile"}
+        )
+
+    assert historical.status_code == 200
+    payload = historical.json()
+    assert payload["data"]["snapshot"]["snapshot_id"] == "snapshot-1"
+    assert payload["data"]["account_graph_profile"]["data"] == {
+        "account_id": "C1",
+        "snapshot_id": "older-profile",
+        "batch_id": "published-batch",
+        "cutoff_step": 8,
+        "algorithm_version": "graph-v1",
+        "community_id": 1,
+        "degree_centrality": 0.5,
+        "weighted_degree": 2.75,
+    }
+    assert latest.status_code == 200
+    assert latest.json()["data"]["account_graph_profile"]["data"]["community_id"] == 2
+    assert absent.status_code == hidden.status_code == 200
+    for response in (absent, hidden):
+        assert response.json()["data"]["account_graph_profile"]["status"] == "not_found"
+        assert response.json()["partial_evidence"] is True
+
+
 def test_zero_published_data_returns_empty_aggregates_and_safe_404(
     published_investigator_database: Engine,
 ) -> None:

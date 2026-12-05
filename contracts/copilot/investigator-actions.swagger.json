@@ -4,6 +4,90 @@
     "application/json"
   ],
   "definitions": {
+    "AccountGraphProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "title": "Account Id",
+          "type": "string"
+        },
+        "algorithm_version": {
+          "title": "Algorithm Version",
+          "type": "string"
+        },
+        "batch_id": {
+          "title": "Batch Id",
+          "type": "string"
+        },
+        "community_id": {
+          "minimum": 1.0,
+          "title": "Community Id",
+          "type": "integer",
+          "x-nullable": true
+        },
+        "cutoff_step": {
+          "minimum": 0.0,
+          "title": "Cutoff Step",
+          "type": "integer"
+        },
+        "degree_centrality": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Degree Centrality",
+          "type": "number"
+        },
+        "snapshot_id": {
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "weighted_degree": {
+          "minimum": 0.0,
+          "title": "Weighted Degree",
+          "type": "number"
+        }
+      },
+      "required": [
+        "account_id",
+        "snapshot_id",
+        "batch_id",
+        "cutoff_step",
+        "algorithm_version",
+        "community_id",
+        "degree_centrality",
+        "weighted_degree"
+      ],
+      "title": "AccountGraphProfile",
+      "type": "object"
+    },
+    "AccountGraphProfileEvidence": {
+      "properties": {
+        "data": {
+          "$ref": "#/definitions/AccountGraphProfile",
+          "x-nullable": true
+        },
+        "status": {
+          "enum": [
+            "available",
+            "not_configured",
+            "unavailable",
+            "not_found",
+            "version_mismatch"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "warning": {
+          "title": "Warning",
+          "type": "string",
+          "x-nullable": true
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "AccountGraphProfileEvidence",
+      "type": "object"
+    },
     "DashboardSummaryData": {
       "properties": {
         "active_model_id": {
@@ -449,6 +533,9 @@
     },
     "RelatedAccountsData": {
       "properties": {
+        "account_graph_profile": {
+          "$ref": "#/definitions/AccountGraphProfileEvidence"
+        },
         "account_id": {
           "title": "Account Id",
           "type": "string"
@@ -484,7 +571,8 @@
         "account_id",
         "relationship_type",
         "snapshot",
-        "relationships"
+        "relationships",
+        "account_graph_profile"
       ],
       "title": "RelatedAccountsData",
       "type": "object"
