@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import psycopg
 import pytest
 
 from fraud_detection.deployment import cli as deployment_cli
@@ -462,6 +463,50 @@ def test_worker_publication_rejects_batch_chunk_mismatch(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("reconciled", [False, True])
+def test_initial_publication_requires_live_reconciliation(
+    monkeypatch: pytest.MonkeyPatch, reconciled: bool
+) -> None:
+    monkeypatch.setenv("FRAUD_PUBLICATION_INITIAL", "true")
+    monkeypatch.setenv("FRAUD_PUBLICATION_BATCH_ID", "initial-1")
+    monkeypatch.setenv("FRAUD_PUBLICATION_CONFIRMATION", "PUBLISH:initial-1")
+    monkeypatch.setenv("FRAUD_POSTGRES_DSN", "postgresql://localhost/fraud_test")
+    operations: list[str] = []
+    writes: list[tuple[object, ...]] = []
+
+    def fake_run(command: list[str], _timeout: int) -> dict[str, object]:
+        operation = command[3]
+        operations.append(operation)
+        if operation == "plan":
+            return {"result": {"initial_batch_id": "initial-1"}}
+        return {
+            "result": {
+                "batch_id": "initial-1",
+                "reconciled": reconciled or operation != "gremlin-verify",
+            }
+        }
+
+    def execute(query: str, parameters: tuple[object, ...]) -> SimpleNamespace:
+        if query.startswith("UPDATE"):
+            writes.append(parameters)
+        return SimpleNamespace(fetchone=lambda: ("pending",))
+
+    monkeypatch.setattr(worker, "_run", fake_run)
+    monkeypatch.setattr(
+        psycopg,
+        "connect",
+        lambda *_args, **_kwargs: nullcontext(SimpleNamespace(execute=execute)),
+    )
+    if reconciled:
+        assert worker._publication_commands(10)[-1]["result"]["published"] is True
+        assert operations[-1] == "embeddings-verify"
+        assert writes == [("initial-1",)]
+    else:
+        with pytest.raises(ValueError, match="gremlin-verify"):
+            worker._publication_commands(10)
+        assert writes == []
+
+
 def _completed(stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(["tool"], returncode, stdout=stdout, stderr="")
 
@@ -562,9 +607,28 @@ def test_stage_aware_azure_commands_capture_exact_arguments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     commands: list[list[str]] = []
+    templates: list[dict[str, Any]] = []
     monkeypatch.setattr(deployment_cli, "_require_tool", lambda _name: "az")
 
     def capture(command: list[str]) -> subprocess.CompletedProcess[str]:
+        if command[3] == "show":
+            return _completed(
+                json.dumps(
+                    {
+                        "containers": [
+                            {
+                                "name": "worker",
+                                "image": "example.azurecr.io/worker",
+                                "env": [
+                                    {"name": "FRAUD_POSTGRES_DSN", "secretRef": "postgres-dsn"}
+                                ],
+                            }
+                        ]
+                    }
+                )
+            )
+        if "--yaml" in command:
+            templates.append(json.loads(Path(command[-1]).read_text()))
         commands.append(command)
         return _completed("execution-123\n")
 
@@ -650,13 +714,25 @@ def test_stage_aware_azure_commands_capture_exact_arguments(
         == 0
     )
 
-    assert all("--container-name" in command and "worker" in command for command in commands)
-    assert all(command[-4:] == ["--query", "name", "--output", "tsv"] for command in commands)
+    assert all("--container-name" not in command for command in commands)
+    assert "--yaml" not in commands[0]
+    assert all("--yaml" in command for command in commands[1:])
     assert "fd-demo-abc1-migrate" in commands[0]
-    assert "FRAUD_GRAPH_CUTOFF_STEP=282" in commands[1]
-    assert "FRAUD_PIPELINE_CHUNK_INDEX=3" in commands[2]
+    assert {"name": "FRAUD_GRAPH_CUTOFF_STEP", "value": "282"} in templates[0]["containers"][0][
+        "env"
+    ]
+    assert {"name": "FRAUD_PIPELINE_CHUNK_INDEX", "value": "3"} in templates[1]["containers"][0][
+        "env"
+    ]
+    for template in templates:
+        container = template["containers"][0]
+        assert container["image"] == "example.azurecr.io/worker"
+        assert {"name": "FRAUD_POSTGRES_DSN", "secretRef": "postgres-dsn"} in container["env"]
     assert "fd-demo-abc1-reconcile" in commands[4]
     assert "fd-demo-abc1-publish" in commands[5]
+    assert {"name": "FRAUD_PUBLICATION_INITIAL", "value": "false"} in templates[4]["containers"][0][
+        "env"
+    ]
     assert not any("PASSWORD" in " ".join(command) for command in commands)
 
 

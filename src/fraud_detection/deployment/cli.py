@@ -158,7 +158,7 @@ def _stage_overrides(
     return values
 
 
-def _job_start_command(
+def _start_job(
     az: str,
     *,
     resource_group: str,
@@ -166,29 +166,46 @@ def _job_start_command(
     unique_suffix: str,
     stage: str,
     env_vars: list[str],
-) -> list[str]:
+) -> str:
     _validate_name(resource_group, "resource group")
     job_name = _job_name(environment, unique_suffix, stage)
-    command = [
-        az,
-        "containerapp",
-        "job",
-        "start",
-        "--resource-group",
-        resource_group,
-        "--name",
-        job_name,
-        "--container-name",
-        "worker",
-    ]
-    if env_vars:
-        command.extend(["--env-vars", *env_vars])
-    command.extend(["--query", "name", "--output", "tsv"])
-    return command
-
-
-def _start_job(command: list[str]) -> str:
-    result = _capture(command)
+    target = ["--resource-group", resource_group, "--name", job_name]
+    command = [az, "containerapp", "job", "start", *target, "--query", "name", "--output", "tsv"]
+    if not env_vars:
+        result = _capture(command)
+    else:
+        saved = _capture(
+            [
+                az,
+                "containerapp",
+                "job",
+                "show",
+                *target,
+                "--query",
+                "properties.template",
+                "-o",
+                "json",
+            ]
+        )
+        if saved.returncode != 0:
+            raise RuntimeError("Container Apps job template could not be retrieved")
+        template = json.loads(saved.stdout)
+        containers = [
+            container
+            for container in template.get("containers", [])
+            if container["name"] == "worker"
+        ]
+        if len(containers) != 1 or not containers[0].get("image"):
+            raise RuntimeError("Container Apps job template lacks a worker image")
+        worker = containers[0]
+        overrides = dict(value.split("=", 1) for value in env_vars)
+        worker["env"] = [
+            entry for entry in worker.get("env", []) if entry["name"] not in overrides
+        ] + [{"name": name, "value": value} for name, value in overrides.items()]
+        with tempfile.TemporaryDirectory(prefix="fraud-job-template-") as directory:
+            path = Path(directory) / "execution.yaml"
+            path.write_text(json.dumps(template), encoding="utf-8")
+            result = _capture([*command, "--yaml", str(path)])
     if result.returncode != 0:
         raise RuntimeError("Container Apps job start failed")
     execution_name = result.stdout.strip()
@@ -429,7 +446,9 @@ def _parser() -> argparse.ArgumentParser:
     publish.add_argument("--environment", required=True)
     publish.add_argument("--unique-suffix", required=True)
     publish.add_argument("--batch-id", required=True)
-    publish.add_argument("--chunk-index", type=int, required=True)
+    publish_target = publish.add_mutually_exclusive_group(required=True)
+    publish_target.add_argument("--chunk-index", type=int)
+    publish_target.add_argument("--initial", action="store_true")
     publish.add_argument("--restricted-source-sha256", required=True)
     publish.add_argument("--restricted-source-confirmation", required=True)
     publish.add_argument("--confirm", required=True)
@@ -658,14 +677,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         az = _require_tool("az")
         _start_job(
-            _job_start_command(
-                az,
-                resource_group=args.resource_group,
-                environment=args.environment,
-                unique_suffix=args.unique_suffix,
-                stage=args.stage,
-                env_vars=env_vars,
-            )
+            az,
+            resource_group=args.resource_group,
+            environment=args.environment,
+            unique_suffix=args.unique_suffix,
+            stage=args.stage,
+            env_vars=env_vars,
         )
         return 0
     if args.operation == "publication-preview":
@@ -676,17 +693,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         az = _require_tool("az")
         _start_job(
-            _job_start_command(
-                az,
-                resource_group=args.resource_group,
-                environment=args.environment,
-                unique_suffix=args.unique_suffix,
-                stage="reconciliation",
-                env_vars=[
-                    f"FRAUD_PIPELINE_CHUNK_INDEX={args.chunk_index}",
-                    f"FRAUD_RESTRICTED_SOURCE_APPROVAL={approval}",
-                ],
-            )
+            az,
+            resource_group=args.resource_group,
+            environment=args.environment,
+            unique_suffix=args.unique_suffix,
+            stage="reconciliation",
+            env_vars=[
+                f"FRAUD_PIPELINE_CHUNK_INDEX={args.chunk_index}",
+                f"FRAUD_RESTRICTED_SOURCE_APPROVAL={approval}",
+            ],
         )
         return 0
     if args.operation == "wait-stage":
@@ -795,7 +810,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.operation == "publish":
         if not SAFE_BATCH_ID.fullmatch(args.batch_id):
             raise RuntimeError("publication batch ID contains unsupported characters")
-        if args.chunk_index < 0:
+        if args.chunk_index is not None and args.chunk_index < 0:
             raise RuntimeError("publication requires a nonnegative chunk index")
         expected = f"PUBLISH:{args.batch_id}"
         if args.confirm != expected:
@@ -805,19 +820,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         az = _require_tool("az")
         _start_job(
-            _job_start_command(
-                az,
-                resource_group=args.resource_group,
-                environment=args.environment,
-                unique_suffix=args.unique_suffix,
-                stage="publication",
-                env_vars=[
-                    f"FRAUD_PUBLICATION_BATCH_ID={args.batch_id}",
-                    f"FRAUD_PUBLICATION_CONFIRMATION={expected}",
-                    f"FRAUD_PIPELINE_CHUNK_INDEX={args.chunk_index}",
-                    f"FRAUD_RESTRICTED_SOURCE_APPROVAL={approval}",
-                ],
-            )
+            az,
+            resource_group=args.resource_group,
+            environment=args.environment,
+            unique_suffix=args.unique_suffix,
+            stage="publication",
+            env_vars=[
+                f"FRAUD_PUBLICATION_BATCH_ID={args.batch_id}",
+                f"FRAUD_PUBLICATION_CONFIRMATION={expected}",
+                f"FRAUD_PUBLICATION_INITIAL={str(args.initial).lower()}",
+                *([] if args.initial else [f"FRAUD_PIPELINE_CHUNK_INDEX={args.chunk_index}"]),
+                f"FRAUD_RESTRICTED_SOURCE_APPROVAL={approval}",
+            ],
         )
         return 0
     if args.operation == "teardown-preview":

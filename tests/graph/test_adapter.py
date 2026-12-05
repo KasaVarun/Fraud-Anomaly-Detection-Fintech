@@ -1,5 +1,6 @@
 """Controlled production Gremlin client tests."""
 
+import asyncio
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from unittest.mock import patch
 
@@ -48,6 +49,19 @@ def test_readiness_retry_and_secret_safe_errors() -> None:
         failing.validate_graph()
     assert "secret-gremlin-key" not in str(captured.value)
     assert "secret.gremlin" not in str(captured.value)
+
+
+def test_readiness_does_not_run_the_sync_driver_on_the_event_loop() -> None:
+    adapter = CosmosGremlinAdapter(graph_settings(), client=ScriptedGremlinClient([[0]]))
+    validate_graph = adapter.validate_graph
+
+    def validate_in_worker_thread() -> None:
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        validate_graph()
+
+    with patch.object(adapter, "validate_graph", side_effect=validate_in_worker_thread):
+        assert asyncio.run(adapter.readiness()).state is DependencyState.HEALTHY
 
 
 def test_parameterized_idempotent_vertex_and_edge_creation() -> None:

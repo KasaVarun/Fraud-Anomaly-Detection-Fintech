@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     cosmos_embedding_container: str = "behavior_embeddings"
     cosmos_request_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     cosmos_batch_size: int = Field(default=500, ge=1, le=5_000)
+    cosmos_projection_workers: int = Field(default=1, ge=1, le=16)
     cosmos_page_size: int = Field(default=500, ge=1, le=5_000)
     cosmos_max_retries: int = Field(default=3, ge=0, le=10)
     embedding_batch_size: int = Field(default=256, ge=1, le=2_048)

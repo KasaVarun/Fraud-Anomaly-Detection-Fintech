@@ -48,14 +48,19 @@ def load_projection_fixture(engine: Engine, tmp_path: Path) -> tuple[Path, Path,
     return source, sample, manifest, url
 
 
+@pytest.mark.parametrize("workers", [1, 4])
 def test_projection_is_train_validation_only_and_idempotent(
-    clean_projection_database: Engine, tmp_path: Path
+    clean_projection_database: Engine, tmp_path: Path, workers: int
 ) -> None:
     source, sample, manifest, url = load_projection_fixture(clean_projection_database, tmp_path)
     store = FakeRawStore()
 
-    first = project_initial_raw_documents(source, manifest, url, store, batch_size=7)
-    second = project_initial_raw_documents(source, manifest, url, store, batch_size=7)
+    first = project_initial_raw_documents(
+        source, manifest, url, store, batch_size=7, workers=workers
+    )
+    second = project_initial_raw_documents(
+        source, manifest, url, store, batch_size=7, workers=workers
+    )
     report = reconcile_raw_projection(source, manifest, url, store, batch_size=7, page_size=5)
 
     assert first.created_documents == 24

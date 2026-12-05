@@ -16,6 +16,10 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     FRAUD_WORK_ROOT=/work
 
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system --gid 10002 fraudworker \
     && useradd --system --uid 10002 --gid fraudworker --home-dir /nonexistent \
        --shell /usr/sbin/nologin fraudworker \

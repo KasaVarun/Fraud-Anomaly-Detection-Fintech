@@ -10,7 +10,8 @@ param postgresAdministratorLogin string
 @secure()
 param postgresAdministratorPassword string
 param entraTenantId string
-param entraApplicationId string
+param apiEntraTenantId string
+param apiEntraAudience string
 param containerImageDigest string
 param deployContainerApp bool
 param workerImageDigest string
@@ -242,16 +243,14 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-11-01-preview' = 
   properties: {
     adminUserEnabled: false
     publicNetworkAccess: 'Enabled'
-    policies: {
-      retentionPolicy: {
-        days: 7
-        status: 'enabled'
+    ...(containerRegistrySku == 'Premium' ? {
+      policies: {
+        retentionPolicy: {
+          days: 7
+          status: 'enabled'
+        }
       }
-      trustPolicy: {
-        type: 'Notary'
-        status: 'disabled'
-      }
-    }
+    } : {})
   }
 }
 
@@ -773,10 +772,10 @@ var commonEnvironment = [
   { name: 'FRAUD_PORT', value: '8000' }
   { name: 'FRAUD_LOG_LEVEL', value: 'INFO' }
   { name: 'FRAUD_AUTH_MODE', value: 'entra' }
-  { name: 'FRAUD_ENTRA_TENANT_ID', value: entraTenantId }
-  { name: 'FRAUD_ENTRA_AUDIENCE', value: 'api://${entraApplicationId}' }
-  { name: 'FRAUD_ENTRA_ISSUER', value: '${az.environment().authentication.loginEndpoint}${entraTenantId}/v2.0' }
-  { name: 'FRAUD_ENTRA_JWKS_URL', value: '${az.environment().authentication.loginEndpoint}${entraTenantId}/discovery/v2.0/keys' }
+  { name: 'FRAUD_ENTRA_TENANT_ID', value: apiEntraTenantId }
+  { name: 'FRAUD_ENTRA_AUDIENCE', value: apiEntraAudience }
+  { name: 'FRAUD_ENTRA_ISSUER', value: '${az.environment().authentication.loginEndpoint}${apiEntraTenantId}/v2.0' }
+  { name: 'FRAUD_ENTRA_JWKS_URL', value: '${az.environment().authentication.loginEndpoint}${apiEntraTenantId}/discovery/v2.0/keys' }
   { name: 'FRAUD_ENTRA_REQUIRED_SCOPE', value: 'Fraud.Investigate' }
   { name: 'FRAUD_CORS_ALLOWED_ORIGINS', value: string(allowedOrigins) }
   { name: 'FRAUD_COSMOS_NOSQL_ENDPOINT', value: noSql.properties.documentEndpoint }
@@ -796,6 +795,7 @@ var commonEnvironment = [
 
 var workerEnvironment = concat(commonEnvironment, [
   { name: 'FRAUD_WORK_ROOT', value: '/work' }
+  { name: 'FRAUD_COSMOS_PROJECTION_WORKERS', value: '8' }
   { name: 'FRAUD_STAGING_ACCOUNT_URL', value: staging.properties.primaryEndpoints.blob }
   { name: 'FRAUD_STAGING_CONTAINER', value: artifactContainer.name }
   { name: 'FRAUD_ARTIFACT_MANIFEST_BLOB', value: artifactManifestBlob }
@@ -820,7 +820,7 @@ var pipelineJobDefinitions = [
   { suffix: 'incremental', stage: 'incremental', timeout: 7200, retries: 0, cpu: '2.0', memory: '4Gi' }
   { suffix: 'reconcile', stage: 'reconciliation', timeout: 3600, retries: 0, cpu: '1.0', memory: '2Gi' }
   { suffix: 'evaluate', stage: 'evaluation', timeout: 3600, retries: 0, cpu: '1.0', memory: '2Gi' }
-  { suffix: 'publish', stage: 'publication', timeout: 1800, retries: 0, cpu: '0.5', memory: '1Gi' }
+  { suffix: 'publish', stage: 'publication', timeout: 7200, retries: 0, cpu: '2.0', memory: '4Gi' }
 ]
 
 resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployContainerApp) {

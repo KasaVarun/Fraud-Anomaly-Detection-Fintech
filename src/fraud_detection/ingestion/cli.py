@@ -221,6 +221,7 @@ def _run(arguments: argparse.Namespace) -> Any:
             _database_url(),
             _cosmos_adapter(),
             batch_size=settings.cosmos_batch_size,
+            workers=settings.cosmos_projection_workers,
         )
     if arguments.command == "cosmos-verify":
         settings = get_settings()

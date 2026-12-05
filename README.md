@@ -695,6 +695,15 @@ advancing, and safely resumes on
 the next run. Enabling it also requires the exact approved-source value
 `APPROVE_RESTRICTED_SOURCE:<sha256>`. Publication is separate, never scheduled, and requires both live reconciliation
 eligibility and exact `PUBLISH:<batch-id>` confirmation.
+For the initial train/validation batch, use `fraud-deploy publish --initial`
+with its exact batch ID and the same source and publication confirmations.
+The worker verifies PostgreSQL, raw documents, graph records, and embeddings
+against the initial load before changing its status. The publication job runs
+with 2 vCPU, 4 GiB of memory, and a two-hour timeout for live reconciliation.
+
+Set `apiEntraTenantId` when the API token issuer differs from the Azure resource
+tenant. The expected audience defaults to the Entra v2 application/client ID.
+Use `apiEntraAudience` to match an explicitly configured token audience.
 
 The candidate parameter-review region is `eastus`, with `eastus2` and `westus2` alternatives. This
 is not a deployment decision: Gate B must verify the approved subscription supports Container Apps,

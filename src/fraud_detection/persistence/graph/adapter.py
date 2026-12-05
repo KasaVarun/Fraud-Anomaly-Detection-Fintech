@@ -1,5 +1,6 @@
 """Production Azure Cosmos DB for Gremlin evidence adapter."""
 
+import asyncio
 import time
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -109,7 +110,7 @@ class CosmosGremlinAdapter:
 
     async def readiness(self) -> DependencyHealth:
         try:
-            self.validate_graph()
+            await asyncio.to_thread(self.validate_graph)
         except GremlinAdapterError:
             return DependencyHealth(
                 name="cosmos_gremlin",

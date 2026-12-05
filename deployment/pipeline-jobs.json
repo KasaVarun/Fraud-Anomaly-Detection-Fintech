@@ -22,6 +22,6 @@
     { "name": "incremental", "job_suffix": "incremental", "worker_stage": "incremental", "timeout_seconds": 7200, "retry_limit": 0, "cpu": 2.0, "memory": "4Gi", "publication": false },
     { "name": "reconciliation", "job_suffix": "reconcile", "worker_stage": "reconciliation", "timeout_seconds": 3600, "retry_limit": 0, "cpu": 1.0, "memory": "2Gi", "publication": false },
     { "name": "evaluation", "job_suffix": "evaluate", "worker_stage": "evaluation", "timeout_seconds": 3600, "retry_limit": 0, "cpu": 1.0, "memory": "2Gi", "publication": false },
-    { "name": "publication", "job_suffix": "publish", "worker_stage": "publication", "timeout_seconds": 1800, "retry_limit": 0, "cpu": 0.5, "memory": "1Gi", "publication": true, "confirmation": "PUBLISH:<exact-batch-id>" }
+    { "name": "publication", "job_suffix": "publish", "worker_stage": "publication", "timeout_seconds": 7200, "retry_limit": 0, "cpu": 2.0, "memory": "4Gi", "publication": true, "confirmation": "PUBLISH:<exact-batch-id>" }
   ]
 }

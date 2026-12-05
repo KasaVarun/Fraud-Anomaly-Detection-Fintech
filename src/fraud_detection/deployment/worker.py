@@ -424,18 +424,54 @@ def _scheduled_incremental_commands(
     return [status, run, reconcile], staged_outputs
 
 
+def _publish_initial_batch(batch_id: str, timeout_seconds: int) -> list[dict[str, Any]]:
+    database_url = os.environ["FRAUD_POSTGRES_DSN"]
+    with psycopg.connect(_psycopg_dsn(database_url), connect_timeout=10) as connection:
+        batch = connection.execute(
+            "SELECT status FROM ingestion_batch WHERE batch_id = %s FOR UPDATE", (batch_id,)
+        ).fetchone()
+        if batch is None or batch[0] not in ("pending", "published"):
+            raise ValueError("initial batch is not eligible for publication")
+        if batch[0] == "published":
+            return [{"result": {"batch_id": batch_id, "published": True}}]
+
+        common = ["--source", str(SOURCE), "--manifest", str(MANIFEST)]
+        _run([*INGEST_COMMAND, "embedding-validate"], timeout_seconds)
+        results = []
+        for operation in ("verify-load", "cosmos-verify", "gremlin-verify", "embeddings-verify"):
+            check = _run([*INGEST_COMMAND, operation, *common], timeout_seconds)
+            report = check["result"]
+            if (
+                not isinstance(report, dict)
+                or report.get("batch_id") != batch_id
+                or report.get("reconciled") is not True
+            ):
+                raise ValueError(f"initial batch reconciliation failed: {operation}")
+            results.append(check)
+        connection.execute(
+            "UPDATE ingestion_batch SET status = 'published' "
+            "WHERE batch_id = %s AND status = 'pending'",
+            (batch_id,),
+        )
+    return [*results, {"result": {"batch_id": batch_id, "published": True}}]
+
+
 def _publication_commands(timeout_seconds: int) -> list[dict[str, Any]]:
     batch_id = os.environ.get("FRAUD_PUBLICATION_BATCH_ID", "")
     confirmation = os.environ.get("FRAUD_PUBLICATION_CONFIRMATION", "")
     if not batch_id or confirmation != f"PUBLISH:{batch_id}":
         raise ValueError("publication requires an exact batch identifier and confirmation")
-    index = _chunk_index()
     plan = _run(
         [*INCREMENTAL_COMMAND, "plan", "--source", str(SOURCE), "--manifest", str(MANIFEST)],
         timeout_seconds,
     )["result"]
     if not isinstance(plan, dict):
         raise ValueError("incremental plan is invalid")
+    if os.environ.get("FRAUD_PUBLICATION_INITIAL") == "true":
+        if plan.get("initial_batch_id") != batch_id:
+            raise ValueError("publication batch does not match the approved initial batch")
+        return _publish_initial_batch(batch_id, timeout_seconds)
+    index = _chunk_index()
     chunks = plan.get("chunks", [])
     if not isinstance(chunks, list) or index >= len(chunks):
         raise ValueError("publication chunk is absent from the approved plan")
@@ -471,6 +507,8 @@ def _publication_commands(timeout_seconds: int) -> list[dict[str, Any]]:
         ],
         timeout_seconds,
     )
+    if not isinstance(publish["result"], dict) or publish["result"].get("published") is not True:
+        raise ValueError("incremental publication did not complete")
     return [reconcile, publish]
 
 

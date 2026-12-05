@@ -1,8 +1,10 @@
 """Deterministic PostgreSQL-to-Cosmos raw-document projection."""
 
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
+from itertools import batched
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -216,6 +218,7 @@ def project_initial_raw_documents(
     store: RawDocumentPersistencePort,
     *,
     batch_size: int,
+    workers: int = 1,
 ) -> RawProjectionResult:
     manifest = validate_manifest_artifacts(source_path, manifest_path)
     batch_id = initial_batch_id(manifest)
@@ -223,16 +226,19 @@ def project_initial_raw_documents(
     created = 0
     existing = 0
     processed = 0
-    for document in iter_expected_raw_documents(
+    documents = iter_expected_raw_documents(
         source_path,
         manifest_path,
         database_url,
         batch_size=batch_size,
-    ):
-        outcome = store.upsert_document(document.cosmos_payload())
-        created += outcome == "created"
-        existing += outcome == "existing"
-        processed += 1
+    )
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for group in batched(documents, workers):
+            outcomes = executor.map(store.upsert_document, (doc.cosmos_payload() for doc in group))
+            for outcome in outcomes:
+                created += outcome == "created"
+                existing += outcome == "existing"
+                processed += 1
     engine: Engine = create_engine(database_url, hide_parameters=True)
     try:
         status = initial_batch_status(engine, batch_id)

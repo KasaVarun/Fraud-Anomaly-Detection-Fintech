@@ -35,11 +35,17 @@ param postgresAdministratorLogin string
 @description('Gate B secret only. Never place a value in a committed parameter file.')
 param postgresAdministratorPassword string
 
-@description('Microsoft Entra tenant ID approved for the deployed API.')
+@description('Microsoft Entra tenant ID that owns the Azure resources and managed identities.')
 param entraTenantId string
+
+@description('Tenant that issues API access tokens. Defaults to the Azure resource tenant.')
+param apiEntraTenantId string = entraTenantId
 
 @description('Microsoft Entra application/client ID approved for the deployed API.')
 param entraApplicationId string
+
+@description('Expected API access-token audience. Entra v2 tokens use the application/client ID.')
+param apiEntraAudience string = entraApplicationId
 
 @description('Immutable API image reference containing @sha256:, already pushed to the Gate B registry.')
 param containerImageDigest string = ''
@@ -136,7 +142,8 @@ module resources 'modules/platform.bicep' = {
     postgresAdministratorLogin: postgresAdministratorLogin
     postgresAdministratorPassword: postgresAdministratorPassword
     entraTenantId: entraTenantId
-    entraApplicationId: entraApplicationId
+    apiEntraTenantId: apiEntraTenantId
+    apiEntraAudience: apiEntraAudience
     containerImageDigest: containerImageDigest
     deployContainerApp: deployContainerApp
     workerImageDigest: workerImageDigest
